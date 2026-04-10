@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>AI VR Link - V15 Depth Fixed</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', monospace; }
+        #overlay { position: absolute; inset: 0; background: #000; color: #0f0; display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 100; }
+        #hud { 
+            position: absolute; top: 20px; left: 20px; 
+            background: rgba(0,30,0,0.9); color: #0f0; 
+            padding: 15px; border: 2px solid #0f0; 
+            width: 260px; z-index: 50; 
+            backdrop-filter: blur(8px); border-radius: 10px;
+        }
+        #webcam { position: absolute; bottom: 20px; right: 20px; width: 180px; border: 2px solid #0f0; transform: scaleX(-1); background: #111; border-radius: 8px; }
+        
+        .control-group { margin-top: 10px; border-top: 1px solid #040; padding-top: 10px; }
+        input[type=range] { width: 100%; cursor: pointer; accent-color: #0f0; margin: 4px 0; }
+        label { font-size: 10px; text-transform: uppercase; letter-spacing: 1px; color: #8f8; }
+        .val-num { float: right; color: #fff; }
+
+        button { padding: 15px 40px; font-size: 20px; background: #0f0; color: #000; border: none; cursor: pointer; font-weight: bold; border-radius: 5px; }
+        .stat { float: right; font-weight: bold; }
+        .on { color: #0f0; } .off { color: #f33; }
+    </style>
+</head>
+<body>
+
+<div id="overlay">
+    <h1 id="msg">INITIALIZING V15 NEURAL LINK...</h1>
+    <p>Calibrating Deep-Space Hands</p>
+    <button id="startBtn" style="display:none;">ENGAGE VR</button>
+</div>
+
+<div id="hud">
+    <b>[ VR TELEMETRY V15 ]</b><hr style="border-color:#0f0">
+    LOOK: <span id="s-face" class="stat off">OFF</span><br>
+    L-HAND: <span id="s-lhand" class="stat off">OFF</span><br>
+    R-HAND: <span id="s-rhand" class="stat off">OFF</span><br>
+
+    <div class="control-group">
+        <label>Yaw Sensitivity <span id="y-val" class="val-num">2.5</span></label>
+        <input type="range" id="yawSens" min="0.5" max="6.0" step="0.1" value="2.5">
+        
+        <label>Pitch Sensitivity <span id="p-val" class="val-num">1.5</span></label>
+        <input type="range" id="pitchSens" min="0.5" max="4.0" step="0.1" value="1.5">
+    </div>
+    
+    <div style="font-size: 9px; color: #0f0; text-align: center; margin-top: 10px; opacity: 0.7;">
+        DEPTH MODE: INVERTED (CLOSE -> DEEP)<br>
+        HAND ANCHOR: FORWARD (-2.0m)
+    </div>
+</div>
+
+<video id="webcam" autoplay playsinline></video>
+
+<script type="importmap">
+    { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { HandLandmarker, FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js";
+
+let handLandmarker, faceLandmarker, video = document.getElementById("webcam"), lastTime = -1;
+let yawMultiplier = 2.5, pitchMultiplier = 1.5;
+const DEADZONE = 0.05;
+
+// 1. SCENE SETUP
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000500);
+scene.fog = new THREE.Fog(0x000500, 2, 20);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.rotation.order = 'YXZ'; // Prevent Roll
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// Tron Grid
+scene.add(new THREE.GridHelper(100, 80, 0x00ff88, 0x002211));
+
+// Neon Hands (Larger for visibility)
+const hGeom = new THREE.BoxGeometry(0.3, 0.15, 0.4);
+const handL = new THREE.Mesh(hGeom, new THREE.MeshStandardMaterial({ color: 0x00aaff, emissive: 0x00aaff, emissiveIntensity: 4 }));
+const handR = new THREE.Mesh(hGeom, new THREE.MeshStandardMaterial({ color: 0xff3300, emissive: 0xff3300, emissiveIntensity: 4 }));
+scene.add(handL); scene.add(handR);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const pLight = new THREE.PointLight(0x00ff88, 30); pLight.position.set(0, 4, 0); scene.add(pLight);
+
+// 2. AI BOOT
+async function init() {
+    const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm");
+    const opt = { baseOptions: { delegate: "GPU" }, runningMode: "VIDEO" };
+    handLandmarker = await HandLandmarker.createFromOptions(vision, { ...opt, baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task", delegate: "GPU" }, numHands: 2, minHandDetectionConfidence: 0.2 });
+    faceLandmarker = await FaceLandmarker.createFromOptions(vision, { ...opt, baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task", delegate: "GPU" } });
+    document.getElementById('msg').innerText = "LINK READY";
+    document.getElementById('startBtn').style.display = "block";
+}
+
+// 3. UI
+document.getElementById('yawSens').oninput = (e) => { yawMultiplier = parseFloat(e.target.value); document.getElementById('y-val').innerText = yawMultiplier.toFixed(1); };
+document.getElementById('pitchSens').oninput = (e) => { pitchMultiplier = parseFloat(e.target.value); document.getElementById('p-val').innerText = pitchMultiplier.toFixed(1); };
+
+// 4. CORE LOOP
+let targetRot = {x:0, y:0}, currRot = {x:0, y:0};
+
+function loop() {
+    if (video.videoWidth > 0 && video.currentTime !== lastTime) {
+        lastTime = video.currentTime;
+        const now = performance.now();
+
+        // CAMERA LOOK
+        const fR = faceLandmarker.detectForVideo(video, now);
+        if (fR?.faceLandmarks?.[0]) {
+            const nose = fR.faceLandmarks[0][1];
+            let dx = nose.x - 0.5, dy = nose.y - 0.5;
+            targetRot.y = Math.abs(dx) < DEADZONE ? 0 : (dx - (Math.sign(dx)*DEADZONE)) * yawMultiplier * 2;
+            targetRot.x = Math.abs(dy) < DEADZONE ? 0 : -(dy - (Math.sign(dy)*DEADZONE)) * pitchMultiplier * 2;
+            document.getElementById('s-face').className = "stat on"; document.getElementById('s-face').innerText = "LOCKED";
+        }
+
+        // HANDS (INVERTED DEPTH + FORWARD ANCHOR)
+        const hR = handLandmarker.detectForVideo(video, now);
+        handL.visible = false; handR.visible = false;
+        document.getElementById('s-lhand').className = "stat off"; document.getElementById('s-rhand').className = "stat off";
+
+        if (hR?.landmarks) {
+            hR.landmarks.forEach((pts, i) => {
+                const wrist = pts[0];
+                const isPhysRight = wrist.x < 0.5; 
+                const mesh = isPhysRight ? handR : handL;
+                const statId = isPhysRight ? 's-rhand' : 's-lhand';
+
+                mesh.visible = true;
+                document.getElementById(statId).className = "stat on";
+                document.getElementById(statId).innerText = "ACTIVE";
+
+                // X/Y Mapping (Nose centered reach)
+                const tx = (0.5 - wrist.x) * 3.5; 
+                const ty = -(wrist.y - 0.5) * 3.0;
+                
+                // INVERTED DEPTH FORMULA:
+                // Base depth is -2.0 (well in front of camera).
+                // MediaPipe wrist.z is 0 at lens and becomes negative as hand moves away.
+                // We multiply by a larger number and add it so:
+                // Hand at lens (z=0) -> tz = -2.0 + (0 * 15) = -2.0 (Nearer)
+                // Hand far (z=-0.2) -> tz = -2.0 + (-0.2 * 15) = -5.0 (Deep Forward)
+                const tz = -2.0 + (wrist.z * 15);
+
+                mesh.position.lerp(new THREE.Vector3(tx, ty, tz), 0.3);
+                mesh.lookAt(mesh.position.x, mesh.position.y, mesh.position.z - 1);
+            });
+        }
+    }
+
+    currRot.x = THREE.MathUtils.lerp(currRot.x, targetRot.x, 0.1);
+    currRot.y = THREE.MathUtils.lerp(currRot.y, targetRot.y, 0.1);
+    camera.rotation.set(currRot.x, currRot.y, 0);
+
+    renderer.render(scene, camera);
+    requestAnimationFrame(loop);
+}
+
+document.getElementById('startBtn').onclick = async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+    video.srcObject = stream; video.play();
+    document.getElementById('overlay').remove();
+    loop();
+};
+
+init();
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>

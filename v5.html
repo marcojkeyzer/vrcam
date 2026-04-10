@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>AI VR Link - V24 High Pitch Sens</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', monospace; }
+        #overlay { position: absolute; inset: 0; background: #000; color: #0f0; display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 100; }
+        #hud { 
+            position: absolute; top: 20px; left: 20px; 
+            background: rgba(0,25,0,0.95); color: #0f0; 
+            padding: 15px; border: 2px solid #0f0; 
+            width: 240px; z-index: 50; 
+            backdrop-filter: blur(10px); border-radius: 10px;
+        }
+        #webcam { position: absolute; bottom: 20px; right: 20px; width: 180px; border: 2px solid #0f0; transform: scaleX(-1); background: #111; border-radius: 8px; }
+        button { padding: 15px 40px; font-size: 20px; background: #0f0; color: #000; border: none; cursor: pointer; font-weight: bold; border-radius: 5px; box-shadow: 0 0 20px rgba(0,255,0,0.4); }
+        .stat { float: right; font-weight: bold; }
+        .on { color: #0f0; } .off { color: #f33; }
+        .info-label { font-size: 10px; color: #8f8; margin-top: 10px; text-transform: uppercase; border-top: 1px solid #040; padding-top: 8px; }
+    </style>
+</head>
+<body>
+
+<div id="overlay">
+    <h1 id="msg">INITIALIZING V24 ENGINE...</h1>
+    <p id="sub-msg">Calibrating High-Sensitivity Pitch</p>
+    <button id="startBtn" style="display:none;">ENGAGE LINK</button>
+</div>
+
+<div id="hud">
+    <b>[ VR TELEMETRY V24 ]</b><hr style="border-color:#0f0">
+    LOOK: <span id="s-face" class="stat off">OFF</span><br>
+    L-HAND: <span id="s-lhand" class="stat off">OFF</span><br>
+    R-HAND: <span id="s-rhand" class="stat off">OFF</span><br>
+
+    <div class="info-label">
+        PITCH SENS: <span style="float:right; color:#fff">MAX BOOST</span><br>
+        HAND ROTATION: <span style="float:right; color:#fff">0.50</span>
+    </div>
+</div>
+
+<video id="webcam" autoplay playsinline></video>
+
+<script type="importmap">
+    { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { HandLandmarker, FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js";
+
+let handLandmarker, faceLandmarker, video = document.getElementById("webcam"), lastTime = -1;
+
+// --- SENSITIVITY CONSTANTS ---
+const rotSmoothing = 0.50;
+const headYawSens = 5.0;   
+const headPitchSens = 8.5; // BOOSTED from 3.5 to 8.5
+const headRollSens = 2.5;  
+const DEADZONE_YAW = 0.04;
+const DEADZONE_PITCH = 0.02; // Reduced deadzone for faster response
+
+// 1. SCENE SETUP
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000500);
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.rotation.order = 'YXZ'; 
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.GridHelper(100, 80, 0x00ff88, 0x002211));
+
+const createHandMesh = (color) => {
+    const group = new THREE.Group();
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.06, 0.4), new THREE.MeshStandardMaterial({ color: color, emissive: color, emissiveIntensity: 3 }));
+    group.add(palm);
+    const tip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.03, 0.08), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+    tip.position.z = -0.22; group.add(tip);
+    scene.add(group);
+    return group;
+};
+
+const handL = createHandMesh(0x00aaff);
+const handR = createHandMesh(0xff3300);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const pLight = new THREE.PointLight(0x00ff88, 30); pLight.position.set(0, 4, 0); scene.add(pLight);
+
+// 2. AI BOOT
+async function init() {
+    try {
+        const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm");
+        const opt = { baseOptions: { delegate: "GPU" }, runningMode: "VIDEO" };
+        
+        handLandmarker = await HandLandmarker.createFromOptions(vision, { 
+            ...opt, 
+            baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task", delegate: "GPU" }, 
+            numHands: 2, minHandDetectionConfidence: 0.2 
+        });
+
+        faceLandmarker = await FaceLandmarker.createFromOptions(vision, { 
+            ...opt, 
+            baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task", delegate: "GPU" } 
+        });
+
+        document.getElementById('msg').innerText = "SYSTEM ACTIVE";
+        document.getElementById('startBtn').style.display = "block";
+    } catch (err) {
+        document.getElementById('msg').innerText = "ERROR LOADING MODELS";
+        console.error(err);
+    }
+}
+
+// 3. MAIN LOOP
+let targetRot = {x:0, y:0, z:0}, currRot = {x:0, y:0, z:0};
+
+function loop() {
+    if (video.videoWidth > 0 && video.currentTime !== lastTime) {
+        lastTime = video.currentTime;
+        const now = performance.now();
+
+        // --- FACE ORIENTATION ---
+        const fR = faceLandmarker.detectForVideo(video, now);
+        if (fR?.faceLandmarks?.[0]) {
+            const marks = fR.faceLandmarks[0];
+            const nose = marks[1];
+            const lEye = marks[33];
+            const rEye = marks[263];
+            const chin = marks[152];
+            const lFace = marks[234];
+            const rFace = marks[454];
+
+            // 1. YAW 
+            const faceCenterX = (lFace.x + rFace.x) / 2;
+            const yawVal = (nose.x - faceCenterX) / (rFace.x - lFace.x);
+            
+            // 2. PITCH 
+            const faceCenterY = (lEye.y + rEye.y + chin.y) / 3;
+            const pitchVal = (nose.y - faceCenterY) / (chin.y - lEye.y);
+
+            // 3. ROLL 
+            const rollVal = Math.atan2(rEye.y - lEye.y, rEye.x - lEye.x);
+
+            // Apply Sensitive Multipliers
+            targetRot.y = Math.abs(yawVal) < DEADZONE_YAW ? 0 : (yawVal - (Math.sign(yawVal)*DEADZONE_YAW)) * headYawSens;
+            targetRot.x = Math.abs(pitchVal) < DEADZONE_PITCH ? 0 : -(pitchVal - (Math.sign(pitchVal)*DEADZONE_PITCH)) * headPitchSens;
+            targetRot.z = (rollVal) * headRollSens;
+
+            document.getElementById('s-face').className = "stat on";
+            document.getElementById('s-face').innerText = "LOCKED";
+        }
+
+        // --- HAND TRACKING ---
+        const hR = handLandmarker.detectForVideo(video, now);
+        handL.visible = false; handR.visible = false;
+        document.getElementById('s-lhand').className = "stat off";
+        document.getElementById('s-rhand').className = "stat off";
+
+        if (hR?.landmarks) {
+            hR.landmarks.forEach((pts, i) => {
+                const wrist = pts[0], indexBase = pts[5], pinkyBase = pts[17];
+                const isPhysRight = wrist.x < 0.5; 
+                const mesh = isPhysRight ? handR : handL;
+                const statId = isPhysRight ? 's-rhand' : 's-lhand';
+
+                mesh.visible = true;
+                document.getElementById(statId).className = "stat on";
+                document.getElementById(statId).innerText = "ACTIVE";
+
+                mesh.position.lerp(new THREE.Vector3((0.5 - wrist.x) * 4.0, -(wrist.y - 0.5) * 3.5, -2.0 + (wrist.z * 15)), 0.3);
+
+                const vWrist = new THREE.Vector3(wrist.x, wrist.y, wrist.z);
+                const vIndex = new THREE.Vector3(indexBase.x, indexBase.y, indexBase.z);
+                const vPinky = new THREE.Vector3(pinkyBase.x, pinkyBase.y, pinkyBase.z);
+                const forward = new THREE.Vector3().subVectors(vIndex, vWrist).normalize();
+                const side = new THREE.Vector3().subVectors(vPinky, vIndex).normalize();
+                const normal = new THREE.Vector3().crossVectors(forward, side).normalize();
+
+                const lookMat = new THREE.Matrix4();
+                lookMat.lookAt(mesh.position, new THREE.Vector3().addVectors(mesh.position, new THREE.Vector3(-forward.x, -forward.y, forward.z)), new THREE.Vector3(-normal.x, -normal.y, normal.z));
+                mesh.quaternion.slerp(new THREE.Quaternion().setFromRotationMatrix(lookMat), rotSmoothing);
+            });
+        }
+    }
+
+    // Camera Rotation Interpolation
+    currRot.x = THREE.MathUtils.lerp(currRot.x, targetRot.x, 0.1);
+    currRot.y = THREE.MathUtils.lerp(currRot.y, targetRot.y, 0.1);
+    currRot.z = THREE.MathUtils.lerp(currRot.z, targetRot.z, 0.1);
+    camera.rotation.set(currRot.x, currRot.y, currRot.z);
+
+    renderer.render(scene, camera);
+    requestAnimationFrame(loop);
+}
+
+document.getElementById('startBtn').onclick = async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+    video.srcObject = stream; video.play();
+    document.getElementById('overlay').remove();
+    loop();
+};
+
+init();
+
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>

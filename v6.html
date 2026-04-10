@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>AI VR Link - V25 Persistence Fix</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', monospace; }
+        #overlay { position: absolute; inset: 0; background: #000; color: #0f0; display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 100; }
+        #hud { 
+            position: absolute; top: 20px; left: 20px; 
+            background: rgba(0,25,0,0.95); color: #0f0; 
+            padding: 15px; border: 2px solid #0f0; 
+            width: 240px; z-index: 50; 
+            backdrop-filter: blur(10px); border-radius: 10px;
+        }
+        #webcam { position: absolute; bottom: 20px; right: 20px; width: 180px; border: 2px solid #0f0; transform: scaleX(-1); background: #111; border-radius: 8px; }
+        button { padding: 15px 40px; font-size: 20px; background: #0f0; color: #000; border: none; cursor: pointer; font-weight: bold; border-radius: 5px; box-shadow: 0 0 20px rgba(0,255,0,0.4); }
+        .stat { float: right; font-weight: bold; }
+        .on { color: #0f0; } .off { color: #f33; }
+        .info-label { font-size: 10px; color: #8f8; margin-top: 10px; text-transform: uppercase; border-top: 1px solid #040; padding-top: 8px; }
+    </style>
+</head>
+<body>
+
+<div id="overlay">
+    <h1 id="msg">INITIALIZING V25 ENGINE...</h1>
+    <p id="sub-msg">Calibrating Hand Persistence Logic</p>
+    <button id="startBtn" style="display:none;">ENGAGE LINK</button>
+</div>
+
+<div id="hud">
+    <b>[ VR TELEMETRY V25 ]</b><hr style="border-color:#0f0">
+    LOOK: <span id="s-face" class="stat off">OFF</span><br>
+    L-HAND: <span id="s-lhand" class="stat off">OFF</span><br>
+    R-HAND: <span id="s-rhand" class="stat off">OFF</span><br>
+
+    <div class="info-label">
+        PERSISTENCE: <span style="float:right; color:#fff">3.0 SECONDS</span><br>
+        VISUALS: <span style="float:right; color:#fff">SMOOTH FADE</span>
+    </div>
+</div>
+
+<video id="webcam" autoplay playsinline></video>
+
+<script type="importmap">
+    { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { HandLandmarker, FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js";
+
+let handLandmarker, faceLandmarker, video = document.getElementById("webcam"), lastTime = -1;
+
+// --- SENSITIVITY ---
+const rotSmoothing = 0.50;
+const headYawSens = 5.0, headPitchSens = 8.5, headRollSens = 2.5;
+const PERSISTENCE_MS = 3000; // Hand stay time after loss
+
+// --- 1. SCENE SETUP ---
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000500);
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.rotation.order = 'YXZ'; 
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.GridHelper(100, 80, 0x00ff88, 0x002211));
+
+// Neon Hands Factory
+const createHand = (color) => {
+    const group = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({ 
+        color: color, 
+        emissive: color, 
+        emissiveIntensity: 3, 
+        transparent: true, 
+        opacity: 1 
+    });
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.06, 0.4), mat);
+    group.add(palm);
+    const tip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.03, 0.08), new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true }));
+    tip.position.z = -0.22; group.add(tip);
+    
+    // Add custom tracking data to mesh
+    group.userData = { lastSeen: 0, baseEmissive: 3 };
+    scene.add(group);
+    return group;
+};
+
+const handL = createHand(0x00aaff);
+const handR = createHand(0xff3300);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const pLight = new THREE.PointLight(0x00ff88, 30); pLight.position.set(0, 4, 0); scene.add(pLight);
+
+// --- 2. AI BOOT ---
+async function init() {
+    const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm");
+    const opt = { baseOptions: { delegate: "GPU" }, runningMode: "VIDEO" };
+    handLandmarker = await HandLandmarker.createFromOptions(vision, { ...opt, baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task", delegate: "GPU" }, numHands: 2, minHandDetectionConfidence: 0.2 });
+    faceLandmarker = await FaceLandmarker.createFromOptions(vision, { ...opt, baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task", delegate: "GPU" } });
+    document.getElementById('msg').innerText = "SYSTEM ACTIVE";
+    document.getElementById('startBtn').style.display = "block";
+}
+
+// --- 3. MAIN LOOP ---
+let targetRot = {x:0, y:0, z:0}, currRot = {x:0, y:0, z:0};
+
+function loop() {
+    const now = performance.now();
+
+    if (video.videoWidth > 0 && video.currentTime !== lastTime) {
+        lastTime = video.currentTime;
+
+        // FACE TRACKING
+        const fR = faceLandmarker.detectForVideo(video, now);
+        if (fR?.faceLandmarks?.[0]) {
+            const m = fR.faceLandmarks[0];
+            const yawVal = (m[1].x - ((m[234].x + m[454].x)/2)) / (m[454].x - m[234].x);
+            const pitchVal = (m[1].y - ((m[33].y + m[263].y + m[152].y)/3)) / (m[152].y - m[33].y);
+            const rollVal = Math.atan2(m[263].y - m[33].y, m[263].x - m[33].x);
+
+            targetRot.y = Math.abs(yawVal) < 0.04 ? 0 : (yawVal - (Math.sign(yawVal)*0.04)) * headYawSens;
+            targetRot.x = Math.abs(pitchVal) < 0.02 ? 0 : -(pitchVal - (Math.sign(pitchVal)*0.02)) * headPitchSens;
+            targetRot.z = rollVal * headRollSens;
+            document.getElementById('s-face').className = "stat on"; document.getElementById('s-face').innerText = "LOCKED";
+        }
+
+        // HAND TRACKING
+        const hR = handLandmarker.detectForVideo(video, now);
+        if (hR?.landmarks) {
+            hR.landmarks.forEach((pts, i) => {
+                const isPhysRight = pts[0].x < 0.5; 
+                const mesh = isPhysRight ? handR : handL;
+                const statId = isPhysRight ? 's-rhand' : 's-lhand';
+
+                mesh.userData.lastSeen = now; // Reset Persistence Timer
+                
+                // Position & Rotation logic (V24)
+                mesh.position.lerp(new THREE.Vector3((0.5 - pts[0].x) * 4.0, -(pts[0].y - 0.5) * 3.5, -2.0 + (pts[0].z * 15)), 0.3);
+                const lookMat = new THREE.Matrix4();
+                const forward = new THREE.Vector3().subVectors(pts[5], pts[0]).normalize();
+                const normal = new THREE.Vector3().crossVectors(forward, new THREE.Vector3().subVectors(pts[17], pts[5]).normalize()).normalize();
+                lookMat.lookAt(mesh.position, new THREE.Vector3().addVectors(mesh.position, new THREE.Vector3(-forward.x, -forward.y, forward.z)), new THREE.Vector3(-normal.x, -normal.y, normal.z));
+                mesh.quaternion.slerp(new THREE.Quaternion().setFromRotationMatrix(lookMat), rotSmoothing);
+            });
+        }
+    }
+
+    // --- PERSISTENCE & FADE LOGIC ---
+    [handL, handR].forEach((mesh, idx) => {
+        const statId = idx === 0 ? 's-lhand' : 's-rhand';
+        const elapsed = now - mesh.userData.lastSeen;
+
+        if (elapsed < PERSISTENCE_MS) {
+            mesh.visible = true;
+            const lifeRatio = 1 - (elapsed / PERSISTENCE_MS);
+            
+            // Fade effect: Stay solid for 1s, then fade for 2s
+            const alpha = elapsed < 1000 ? 1 : lifeRatio;
+            mesh.children[0].material.opacity = alpha;
+            mesh.children[0].material.emissiveIntensity = mesh.userData.baseEmissive * alpha;
+            
+            // HUD Status
+            const stat = document.getElementById(statId);
+            if (elapsed < 100) {
+                stat.className = "stat on"; stat.innerText = "ACTIVE";
+            } else {
+                stat.className = "stat"; stat.style.color = "#888"; 
+                stat.innerText = "GHOST (" + Math.ceil((PERSISTENCE_MS - elapsed)/1000) + "s)";
+            }
+        } else {
+            mesh.visible = false;
+            const stat = document.getElementById(statId);
+            stat.className = "stat off"; stat.innerText = "OFF"; stat.style.color = "";
+        }
+    });
+
+    // Camera Rotation
+    currRot.x = THREE.MathUtils.lerp(currRot.x, targetRot.x, 0.1);
+    currRot.y = THREE.MathUtils.lerp(currRot.y, targetRot.y, 0.1);
+    currRot.z = THREE.MathUtils.lerp(currRot.z, targetRot.z, 0.1);
+    camera.rotation.set(currRot.x, currRot.y, currRot.z);
+
+    renderer.render(scene, camera);
+    requestAnimationFrame(loop);
+}
+
+document.getElementById('startBtn').onclick = async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+    video.srcObject = stream; video.play();
+    document.getElementById('overlay').remove();
+    loop();
+};
+
+init();
+</script>
+</body>
+</html>
