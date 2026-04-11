@@ -21,6 +21,7 @@
             width: 260px; z-index: 50; 
             backdrop-filter: blur(10px); border-radius: 10px;
             transition: transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), opacity 0.3s ease;
+            margin-top: 48px;
         }
 
         /* Collapsed State */
@@ -40,6 +41,7 @@
         #webcam { 
             position: absolute; bottom: 20px; right: 20px; width: 180px; 
             border: 2px solid #0f0; transform: scaleX(-1); background: #111; border-radius: 8px; 
+            transition: opacity 0.3s ease;
         }
 
         /* Buttons */
@@ -82,7 +84,7 @@
     <div></div><div></div><div></div>
 </div>
 
-<div id="hud" style="margin-top: 48px;">
+<div id="hud">
     <b>[ VR V9 ]</b><hr style="border-color:#0f0">
     LOOK: <span id="s-face" class="stat off">OFF</span><br>
     L-HAND: <span id="s-lhand" class="stat off">OFF</span><br>
@@ -94,7 +96,11 @@
             <input type="checkbox" id="camLinkToggle" checked>
         </div>
         <div class="flex-row">
-            <span>Show HUD</span>
+            <span>SHOW WEBCAM FEED</span>
+            <input type="checkbox" id="webcamToggle" checked>
+        </div>
+        <div class="flex-row">
+            <span>SHOW SENSOR FRAME</span>
             <input type="checkbox" id="boundsToggle" checked>
         </div>
         <label>Sensitivity <span id="sensVal" class="val-display">0.3x</span></label>
@@ -115,7 +121,7 @@ import * as THREE from 'three';
 import { HandLandmarker, FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js";
 
 let handLandmarker, faceLandmarker, video = document.getElementById("webcam"), lastTime = -1;
-let camLinkEnabled = true, masterSens = 0.3;
+let camLinkEnabled = true, masterSens = 0.3; // Corrected initial value
 const PERSISTENCE_MS = 3000;
 
 const PLANE_Z = -2.0;    
@@ -172,12 +178,13 @@ document.getElementById('menu-toggle').onclick = () => hud.classList.toggle('col
 
 document.getElementById('camLinkToggle').onchange = (e) => camLinkEnabled = e.target.checked;
 document.getElementById('boundsToggle').onchange = (e) => sensorFrame.visible = e.target.checked;
+document.getElementById('webcamToggle').onchange = (e) => video.style.opacity = e.target.checked ? "1" : "0";
+
 document.getElementById('camSens').oninput = (e) => {
     masterSens = parseFloat(e.target.value);
     document.getElementById('sensVal').innerText = masterSens.toFixed(1) + "x";
 };
 
-// Fullscreen Toggle Logic
 document.getElementById('fullscreenBtn').onclick = () => {
     if (!document.fullscreenElement) {
         document.documentElement.requestFullscreen().catch(err => {
@@ -188,7 +195,6 @@ document.getElementById('fullscreenBtn').onclick = () => {
     }
 };
 
-// Handle window resizing (Crucial for Fullscreen)
 window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
