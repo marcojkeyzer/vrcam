@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Telemetry | Origin Reset</title>
+    <style>
+        body {
+            margin: 0;
+            background: #050505;
+            color: #00ff88;
+            font-family: 'Segoe UI', monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        #overlay {
+            position: fixed;
+            inset: 0;
+            background: #000;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+        }
+
+        .container {
+            width: 85%;
+            max-width: 400px;
+            border: 2px solid #00ff88;
+            padding: 25px;
+            border-radius: 15px;
+            background: rgba(0, 30, 0, 0.3);
+            box-shadow: 0 0 30px rgba(0, 255, 136, 0.1);
+        }
+
+        .data-group { margin-bottom: 25px; }
+        h2 { font-size: 0.9rem; letter-spacing: 2px; color: #88ffcc; margin-bottom: 15px; border-bottom: 1px solid #004422; }
+
+        .data-row {
+            display: flex;
+            justify-content: space-between;
+            margin: 8px 0;
+            font-size: 1.2rem;
+        }
+
+        .value { color: #ffffff; font-variant-numeric: tabular-nums; }
+
+        button {
+            width: 100%;
+            padding: 18px;
+            font-size: 1rem;
+            background: #00ff88;
+            color: #000;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: bold;
+            text-transform: uppercase;
+            transition: all 0.2s;
+        }
+
+        button:active { transform: scale(0.98); background: #ffffff; }
+
+        #recenterBtn { margin-top: 20px; background: #0088ff; color: white; }
+    </style>
+</head>
+<body>
+
+<div id="overlay">
+    <button id="startBtn">INITIALIZE SYSTEM</button>
+</div>
+
+<div class="container">
+    <div class="data-group">
+        <h2>RELATIVE ROTATION (0,0,0)</h2>
+        <div class="data-row"><span>YAW:</span><span id="alpha" class="value">0°</span></div>
+        <div class="data-row"><span>PITCH:</span><span id="beta" class="value">0°</span></div>
+        <div class="data-row"><span>ROLL:</span><span id="gamma" class="value">0°</span></div>
+    </div>
+
+    <div class="data-group">
+        <h2>RELATIVE ACCEL (0,0,0)</h2>
+        <div class="data-row"><span>X:</span><span id="accelX" class="value">0.00</span></div>
+        <div class="data-row"><span>Y:</span><span id="accelY" class="value">0.00</span></div>
+        <div class="data-row"><span>Z:</span><span id="accelZ" class="value">0.00</span></div>
+    </div>
+
+    <button id="recenterBtn">RECENTER ORIGIN</button>
+</div>
+
+<script>
+    const startBtn = document.getElementById('startBtn');
+    const recenterBtn = document.getElementById('recenterBtn');
+    const overlay = document.getElementById('overlay');
+
+    // State for offsets
+    let offset = {
+        alpha: 0, beta: 0, gamma: 0,
+        x: 0, y: 0, z: 0
+    };
+
+    let currentRaw = {
+        alpha: 0, beta: 0, gamma: 0,
+        x: 0, y: 0, z: 0
+    };
+
+    async function requestPermissions() {
+        if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+            const op = await DeviceOrientationEvent.requestPermission();
+            const mp = await DeviceMotionEvent.requestPermission();
+            if (op === 'granted' && mp === 'granted') init();
+        } else {
+            init();
+        }
+    }
+
+    function init() {
+        overlay.style.display = 'none';
+
+        window.addEventListener('deviceorientation', (e) => {
+            currentRaw.alpha = e.alpha || 0;
+            currentRaw.beta = e.beta || 0;
+            currentRaw.gamma = e.gamma || 0;
+            updateUI();
+        });
+
+        window.addEventListener('devicemotion', (e) => {
+            const acc = e.accelerationIncludingGravity;
+            if (acc) {
+                currentRaw.x = acc.x || 0;
+                currentRaw.y = acc.y || 0;
+                currentRaw.z = acc.z || 0;
+                updateUI();
+            }
+        });
+    }
+
+    function updateUI() {
+        // Calculate Relative Rotation
+        // (Adding 360 and using modulo 360 ensures angles stay within 0-360 range)
+        const relAlpha = (currentRaw.alpha - offset.alpha + 360) % 360;
+        const relBeta = currentRaw.beta - offset.beta;
+        const relGamma = currentRaw.gamma - offset.gamma;
+
+        document.getElementById('alpha').innerText = relAlpha.toFixed(1) + '°';
+        document.getElementById('beta').innerText = relBeta.toFixed(1) + '°';
+        document.getElementById('gamma').innerText = relGamma.toFixed(1) + '°';
+
+        // Calculate Relative Acceleration
+        document.getElementById('accelX').innerText = (currentRaw.x - offset.x).toFixed(2);
+        document.getElementById('accelY').innerText = (currentRaw.y - offset.y).toFixed(2);
+        document.getElementById('accelZ').innerText = (currentRaw.z - offset.z).toFixed(2);
+    }
+
+    recenterBtn.addEventListener('click', () => {
+        // Snapshot the current state as the new zero-point
+        offset.alpha = currentRaw.alpha;
+        offset.beta = currentRaw.beta;
+        offset.gamma = currentRaw.gamma;
+        offset.x = currentRaw.x;
+        offset.y = currentRaw.y;
+        offset.z = currentRaw.z;
+        
+        // Haptic feedback if supported
+        if (navigator.vibrate) navigator.vibrate(50);
+        
+        recenterBtn.innerText = "ORIGIN SET!";
+        setTimeout(() => recenterBtn.innerText = "RECENTER ORIGIN", 1000);
+    });
+
+    startBtn.addEventListener('click', requestPermissions);
+</script>
+
+</body>
+</html>

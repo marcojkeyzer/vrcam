@@ -2,10 +2,20 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>VR Cam V9</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <title>VR Cam</title>
     <style>
         body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', monospace; }
         
+        /* Fix for mobile fullscreen height jumps */
+        :fullscreen, ::-webkit-full-screen {
+            width: 100vw;
+            height: 100vh;
+            background-color: #000;
+        }
+
         /* Initial Boot Overlay */
         #overlay { 
             position: absolute; inset: 0; background: #000; color: #0f0; 
@@ -41,7 +51,7 @@
         #webcam { 
             position: absolute; bottom: 20px; right: 20px; width: 180px; 
             border: 2px solid #0f0; transform: scaleX(-1); background: #111; border-radius: 8px; 
-            transition: opacity 0.3s ease;
+            transition: opacity 0.3s ease; z-index: 40;
         }
 
         /* Buttons */
@@ -53,8 +63,9 @@
         button:hover { background: #fff; }
         
         .btn-small { 
-            padding: 8px 12px; font-size: 11px; width: 100%; 
+            padding: 12px; font-size: 11px; width: 100%; 
             margin-top: 15px; box-shadow: none; border: 1px solid #000;
+            display: block;
         }
 
         .stat { float: right; font-weight: bold; }
@@ -67,7 +78,7 @@
         }
         
         .flex-row { display: flex; justify-content: space-between; align-items: center; width: 100%; }
-        input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; accent-color: #0f0; }
+        input[type="checkbox"] { width: 18px; height: 18px; cursor: pointer; accent-color: #0f0; }
         input[type="range"] { width: 100%; cursor: pointer; accent-color: #0f0; margin-top: 5px; }
         .val-display { color: #fff; font-size: 11px; }
     </style>
@@ -85,8 +96,8 @@
 </div>
 
 <div id="hud">
-    <b>[ VR V9 ]</b><hr style="border-color:#0f0">
-    LOOK: <span id="s-face" class="stat off">OFF</span><br>
+    <b>[ VR CAM ]</b><hr style="border-color:#0f0">
+    HEAD: <span id="s-face" class="stat off">OFF</span><br>
     L-HAND: <span id="s-lhand" class="stat off">OFF</span><br>
     R-HAND: <span id="s-rhand" class="stat off">OFF</span><br>
 
@@ -96,11 +107,11 @@
             <input type="checkbox" id="camLinkToggle" checked>
         </div>
         <div class="flex-row">
-            <span>SHOW WEBCAM FEED</span>
+            <span>SHOW WEBCAM</span>
             <input type="checkbox" id="webcamToggle" checked>
         </div>
         <div class="flex-row">
-            <span>SHOW SENSOR FRAME</span>
+            <span>SHOW HUD</span>
             <input type="checkbox" id="boundsToggle" checked>
         </div>
         <label>Sensitivity <span id="sensVal" class="val-display">0.3x</span></label>
@@ -110,7 +121,7 @@
     </div>
 </div>
 
-<video id="webcam" autoplay playsinline></video>
+<video id="webcam" autoplay playsinline muted></video>
 
 <script type="importmap">
     { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
@@ -121,7 +132,7 @@ import * as THREE from 'three';
 import { HandLandmarker, FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js";
 
 let handLandmarker, faceLandmarker, video = document.getElementById("webcam"), lastTime = -1;
-let camLinkEnabled = true, masterSens = 0.3; // Corrected initial value
+let camLinkEnabled = true, masterSens = 0.3; 
 const PERSISTENCE_MS = 3000;
 
 const PLANE_Z = -2.0;    
@@ -136,6 +147,7 @@ camera.rotation.order = 'YXZ';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 document.body.appendChild(renderer.domElement);
 scene.add(new THREE.GridHelper(100, 80, 0x00ff88, 0x002211));
 
@@ -174,7 +186,10 @@ async function init() {
 
 // 3. UI HANDLERS
 const hud = document.getElementById('hud');
-document.getElementById('menu-toggle').onclick = () => hud.classList.toggle('collapsed');
+document.getElementById('menu-toggle').onclick = (e) => {
+    e.stopPropagation();
+    hud.classList.toggle('collapsed');
+};
 
 document.getElementById('camLinkToggle').onchange = (e) => camLinkEnabled = e.target.checked;
 document.getElementById('boundsToggle').onchange = (e) => sensorFrame.visible = e.target.checked;
@@ -185,13 +200,16 @@ document.getElementById('camSens').oninput = (e) => {
     document.getElementById('sensVal').innerText = masterSens.toFixed(1) + "x";
 };
 
-document.getElementById('fullscreenBtn').onclick = () => {
-    if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen().catch(err => {
-            console.warn(`Fullscreen error: ${err.message}`);
-        });
+// Robust Fullscreen for Mobile Chrome
+document.getElementById('fullscreenBtn').onclick = (e) => {
+    e.preventDefault();
+    const elem = document.documentElement;
+    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+        if (elem.requestFullscreen) { elem.requestFullscreen(); }
+        else if (elem.webkitRequestFullscreen) { elem.webkitRequestFullscreen(); }
     } else {
-        document.exitFullscreen();
+        if (document.exitFullscreen) { document.exitFullscreen(); }
+        else if (document.webkitExitFullscreen) { document.webkitExitFullscreen(); }
     }
 };
 
@@ -274,10 +292,16 @@ function loop() {
 }
 
 document.getElementById('startBtn').onclick = async () => {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
-    video.srcObject = stream; video.play();
-    document.getElementById('overlay').remove();
-    loop();
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: 640, height: 480 } });
+        video.srcObject = stream;
+        video.play();
+        document.getElementById('overlay').remove();
+        loop();
+    } catch (err) {
+        document.getElementById('msg').innerText = "CAMERA ERROR";
+        document.getElementById('sub-msg').innerText = "Ensure HTTPS and Camera Permissions";
+    }
 };
 
 init();
